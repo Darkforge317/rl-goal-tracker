@@ -103,6 +103,11 @@ public final class GoalTrackerPlugin extends Plugin
             InventoryID.BANK,
             InventoryID.SEED_VAULT,
             InventoryID.INV_GROUP_TEMP,
+            InventoryID.SAILING_BOAT_1_CARGOHOLD,
+            InventoryID.SAILING_BOAT_2_CARGOHOLD,
+            InventoryID.SAILING_BOAT_3_CARGOHOLD,
+            InventoryID.SAILING_BOAT_4_CARGOHOLD,
+            InventoryID.SAILING_BOAT_5_CARGOHOLD,
             // Emits change events during transfers to/from Group Ironman shared storage.
             // This temporary player-side container is a transfer snapshot, not extra held items.
             InventoryID.INV_PLAYER_TEMP
@@ -190,7 +195,12 @@ public final class GoalTrackerPlugin extends Plugin
             InventoryID.WORN,
             InventoryID.BANK,
             InventoryID.SEED_VAULT,
-            InventoryID.INV_GROUP_TEMP
+            InventoryID.INV_GROUP_TEMP,
+            InventoryID.SAILING_BOAT_1_CARGOHOLD,
+            InventoryID.SAILING_BOAT_2_CARGOHOLD,
+            InventoryID.SAILING_BOAT_3_CARGOHOLD,
+            InventoryID.SAILING_BOAT_4_CARGOHOLD,
+            InventoryID.SAILING_BOAT_5_CARGOHOLD
     );
 
     // Per-container cached counts, keyed by normalized item name and by raw item ID.
