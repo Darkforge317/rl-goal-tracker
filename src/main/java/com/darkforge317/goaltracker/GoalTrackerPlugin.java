@@ -32,9 +32,11 @@ import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.ItemContainerChanged;
 import net.runelite.api.events.StatChanged;
 import net.runelite.api.events.VarbitChanged;
+import net.runelite.api.events.WidgetLoaded;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.gameval.InventoryID;
 import net.runelite.api.gameval.ItemID;
+import net.runelite.api.gameval.VarbitID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.chat.ChatMessageManager;
@@ -58,6 +60,7 @@ import net.runelite.client.util.ColorUtil;
 import javax.inject.Inject;
 import javax.swing.*;
 import java.awt.*;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -203,14 +206,18 @@ public final class GoalTrackerPlugin extends Plugin
             InventoryID.SAILING_BOAT_5_CARGOHOLD
     );
 
+    private static final int INVENTORY_CONTAINER_ID_MASK = 0x4FFF;
+    private static final String EMPTY_CARGO_HOLD_TEXT = "This cargo hold has no items to show here.";
+
     // Per-container cached counts, keyed by normalized item name and by raw item ID.
     // Rebuilt only for the single container that actually changed (see refreshContainerCache),
-    // instead of rescanning all 5 containers on every ItemContainerChanged event.
+    // instead of rescanning every tracked container on every ItemContainerChanged event.
     private final Map<Integer, Map<String, Integer>> containerNameCounts = new HashMap<>();
     private final Map<Integer, Map<Integer, Integer>> containerIdCounts = new HashMap<>();
     private final Map<Integer, Boolean> itemPlaceholderCache = new HashMap<>();
     private final Set<Integer> initializedContainerCaches = new HashSet<>();
     private final Set<Integer> pendingContainerRefreshes = new HashSet<>();
+    private final Map<Integer, Item[]> pendingCargoHoldSnapshots = new HashMap<>();
     private boolean containerRefreshPending;
 
     // Cached normalized display name per item ID, since ItemManager composition lookups
@@ -633,14 +640,57 @@ public final class GoalTrackerPlugin extends Plugin
     }
 
     @Subscribe
-    public void onItemContainerChanged(ItemContainerChanged event)
+    public void onWidgetLoaded(WidgetLoaded event)
     {
-        // Only react to the player's inventory/equipment/bank-like containers
-        if (!isPlayerInventoryContainer(event.getContainerId()))
+        if (event.getGroupId() == InterfaceID.SAILING_BOAT_CARGOHOLD)
         {
-            return;
+            // The cargo interface may finish building after WidgetLoaded is posted.
+            clientThread.invokeAtTickEnd(() -> {
+                if (refreshEmptyCargoHold())
+                {
+                    refreshItemTasks();
+                    schedulePanelRefresh(400);
+                }
+            });
+        }
+    }
+
+    boolean refreshEmptyCargoHold()
+    {
+        final Widget items = client.getWidget(InterfaceID.SailingBoatCargohold.ITEMS);
+        final Widget message = items == null ? null : items.getChild(0);
+        if (message == null || !EMPTY_CARGO_HOLD_TEXT.equals(message.getText()))
+        {
+            return false;
         }
 
+        final int inventoryId = cargoHoldForBoatSlot(
+                client.getVarbitValue(VarbitID.SAILING_LAST_PERSONAL_BOAT_BOARDED));
+        if (inventoryId == -1)
+        {
+            return false;
+        }
+
+        refreshContainerCache(inventoryId, new Item[0]);
+        return true;
+    }
+
+    static int cargoHoldForBoatSlot(final int boatSlot)
+    {
+        switch (boatSlot)
+        {
+            case 1: return InventoryID.SAILING_BOAT_1_CARGOHOLD;
+            case 2: return InventoryID.SAILING_BOAT_2_CARGOHOLD;
+            case 3: return InventoryID.SAILING_BOAT_3_CARGOHOLD;
+            case 4: return InventoryID.SAILING_BOAT_4_CARGOHOLD;
+            case 5: return InventoryID.SAILING_BOAT_5_CARGOHOLD;
+            default: return -1;
+        }
+    }
+
+    @Subscribe
+    public void onItemContainerChanged(ItemContainerChanged event)
+    {
         final Integer changedInventory = inventoryIdFromContainerId(event.getContainerId());
         if (changedInventory == null)
         {
@@ -648,16 +698,24 @@ public final class GoalTrackerPlugin extends Plugin
         }
 
         pendingContainerRefreshes.addAll(containersToRefreshTogether(changedInventory, isBankOpen()));
+        if (isCargoHoldInventory(changedInventory))
+        {
+            final ItemContainer changedContainer = event.getItemContainer();
+            final Item[] changedItems = changedContainer == null ? new Item[0] : changedContainer.getItems();
+            pendingCargoHoldSnapshots.put(changedInventory, Arrays.copyOf(changedItems, changedItems.length));
+        }
 
         if (!containerRefreshPending)
         {
             containerRefreshPending = true;
             clientThread.invokeLater(() -> {
                 Set<Integer> inventoriesToRefresh = new HashSet<>(pendingContainerRefreshes);
+                Map<Integer, Item[]> cargoHoldSnapshots = new HashMap<>(pendingCargoHoldSnapshots);
                 pendingContainerRefreshes.clear();
+                pendingCargoHoldSnapshots.clear();
                 containerRefreshPending = false;
 
-                refreshContainerCaches(inventoriesToRefresh);
+                refreshContainerCaches(inventoriesToRefresh, cargoHoldSnapshots);
 
                 refreshItemTasks();
                 schedulePanelRefresh(400);
@@ -695,6 +753,12 @@ public final class GoalTrackerPlugin extends Plugin
             // Shared-storage transfers can also report the shared container directly.
             inventories.add(InventoryID.INV);
             inventories.add(InventoryID.INV_GROUP_TEMP);
+        }
+        else if (isCargoHoldInventory(changedInventory))
+        {
+            // Cargo transfers update both the boat hold and the player's inventory.
+            inventories.add(InventoryID.INV);
+            inventories.add(changedInventory);
         }
         else
         {
@@ -734,31 +798,40 @@ public final class GoalTrackerPlugin extends Plugin
 
     void refreshContainerCaches(Set<Integer> inventoriesToRefresh)
     {
+        refreshContainerCaches(inventoriesToRefresh, Map.of());
+    }
+
+    void refreshContainerCaches(Set<Integer> inventoriesToRefresh, Map<Integer, Item[]> cargoHoldSnapshots)
+    {
         for (int inventory : TRACKED_INVENTORIES)
         {
             if (inventoriesToRefresh.contains(inventory))
             {
-                refreshContainerCache(inventory);
+                if (cargoHoldSnapshots.containsKey(inventory))
+                {
+                    refreshContainerCache(inventory, cargoHoldSnapshots.get(inventory));
+                }
+                else
+                {
+                    refreshContainerCache(inventory);
+                }
             }
         }
     }
 
-    private static boolean isPlayerInventoryContainer(int containerId)
+    private static boolean isCargoHoldInventory(final int inventoryId)
     {
-        for (int id : PLAYER_INVENTORIES)
-        {
-            if (id == containerId)
-            {
-                return true;
-            }
-        }
-        return false;
+        return inventoryId == InventoryID.SAILING_BOAT_1_CARGOHOLD
+                || inventoryId == InventoryID.SAILING_BOAT_2_CARGOHOLD
+                || inventoryId == InventoryID.SAILING_BOAT_3_CARGOHOLD
+                || inventoryId == InventoryID.SAILING_BOAT_4_CARGOHOLD
+                || inventoryId == InventoryID.SAILING_BOAT_5_CARGOHOLD;
     }
 
     /**
      * Rebuilds cached item counts (by ID and by normalized name) for a single container.
      * Called only when that specific container reports a change, instead of rescanning
-     * all 5 tracked containers on every ItemContainerChanged event.
+     * every tracked container on every ItemContainerChanged event.
      */
     void refreshContainerCache(final int inventoryId)
     {
@@ -771,7 +844,15 @@ public final class GoalTrackerPlugin extends Plugin
             return;
         }
 
-        for (Item i : container.getItems())
+        refreshContainerCache(inventoryId, container.getItems());
+    }
+
+    private void refreshContainerCache(final int inventoryId, final Item[] items)
+    {
+        final Map<String, Integer> nameCounts = new HashMap<>();
+        final Map<Integer, Integer> idCounts = new HashMap<>();
+
+        for (Item i : items)
         {
             if (i == null || i.getId() <= 0 || isPlaceholderItem(i.getId()))
             {
@@ -812,11 +893,12 @@ public final class GoalTrackerPlugin extends Plugin
         });
     }
 
-    private static Integer inventoryIdFromContainerId(final int containerId)
+    static Integer inventoryIdFromContainerId(final int containerId)
     {
+        final int normalizedContainerId = containerId & INVENTORY_CONTAINER_ID_MASK;
         for (int inv : PLAYER_INVENTORIES)
         {
-            if (inv == containerId)
+            if (inv == normalizedContainerId)
             {
                 return inv;
             }
