@@ -100,6 +100,12 @@ public final class GoalTrackerPlugin extends Plugin
         this.taskUpdateService = taskUpdateService;
     }
 
+    GoalTrackerPlugin(Client client, ClientThread clientThread, GoalManager goalManager, ItemManager itemManager)
+    {
+        this(client, clientThread, null, null, goalManager, null, null);
+        this.itemManager = itemManager;
+    }
+
     public static final int[] PLAYER_INVENTORIES = {
             InventoryID.INV,
             InventoryID.WORN,
@@ -701,8 +707,11 @@ public final class GoalTrackerPlugin extends Plugin
         if (isCargoHoldInventory(changedInventory))
         {
             final ItemContainer changedContainer = event.getItemContainer();
-            final Item[] changedItems = changedContainer == null ? new Item[0] : changedContainer.getItems();
-            pendingCargoHoldSnapshots.put(changedInventory, Arrays.copyOf(changedItems, changedItems.length));
+            if (changedContainer != null)
+            {
+                final Item[] changedItems = changedContainer.getItems();
+                pendingCargoHoldSnapshots.put(changedInventory, Arrays.copyOf(changedItems, changedItems.length));
+            }
         }
 
         if (!containerRefreshPending)
@@ -835,9 +844,6 @@ public final class GoalTrackerPlugin extends Plugin
      */
     void refreshContainerCache(final int inventoryId)
     {
-        final Map<String, Integer> nameCounts = new HashMap<>();
-        final Map<Integer, Integer> idCounts = new HashMap<>();
-
         final ItemContainer container = client.getItemContainer(inventoryId);
         if (container == null)
         {
