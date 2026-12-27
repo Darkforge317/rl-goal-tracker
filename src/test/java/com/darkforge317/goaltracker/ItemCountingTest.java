@@ -6,10 +6,14 @@ import net.runelite.api.Item;
 import net.runelite.api.ItemComposition;
 import net.runelite.api.ItemContainer;
 import net.runelite.api.gameval.InventoryID;
+import net.runelite.api.gameval.InterfaceID;
+import net.runelite.api.gameval.VarbitID;
+import net.runelite.api.widgets.Widget;
 import net.runelite.client.game.ItemManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -51,6 +55,71 @@ class ItemCountingTest
         assertEquals(23, count(100, "Maple logs"));
         container(InventoryID.BANK, new Item(100, 20));
         assertEquals(23, count(100, "Maple logs"));
+    }
+
+    @Test
+    void normalizesTaggedCargoHoldEventId()
+    {
+        int cargoHold = InventoryID.SAILING_BOAT_2_CARGOHOLD;
+
+        assertEquals(cargoHold, GoalTrackerPlugin.inventoryIdFromContainerId(cargoHold | 0x8000));
+    }
+
+    @Test
+    void cargoTransferRefreshesHoldSnapshotAndPlayerInventoryTogether()
+    {
+        itemName(100, "Repair kit");
+        int cargoHold = InventoryID.SAILING_BOAT_2_CARGOHOLD;
+        AtomicReference<Item[]> inventoryContents = new AtomicReference<>(new Item[0]);
+        ItemContainer inventory = mock(ItemContainer.class);
+        when(inventory.getItems()).thenAnswer(ignored -> inventoryContents.get());
+        when(client.getItemContainer(InventoryID.INV)).thenReturn(inventory);
+
+        Set<Integer> refreshSet = GoalTrackerPlugin.containersToRefreshTogether(cargoHold, false);
+        assertEquals(Set.of(InventoryID.INV, cargoHold), refreshSet);
+
+        // Cargo hold containers aren't available through client.getItemContainer(id),
+        // so the changed-container event snapshot is the source for that cache.
+        plugin.refreshContainerCaches(refreshSet, Map.of(cargoHold, new Item[] {new Item(100, 2)}));
+        assertEquals(2, count(100, "Repair kit"));
+
+        // Moving one kit into inventory changes both containers but not the total held.
+        inventoryContents.set(new Item[] {new Item(100, 1)});
+        plugin.refreshContainerCaches(refreshSet, Map.of(cargoHold, new Item[] {new Item(100, 1)}));
+        assertEquals(2, count(100, "Repair kit"));
+
+        // Removing that kit from inventory after the transfer reduces the total.
+        inventoryContents.set(new Item[0]);
+        plugin.refreshContainerCaches(refreshSet, Map.of(cargoHold, new Item[0]));
+        assertEquals(0, count(100, "Repair kit"));
+    }
+
+    @Test
+    void openingEmptyCargoHoldClearsOnlyTheSelectedBoatCache()
+    {
+        itemName(100, "Repair kit");
+        int firstHold = InventoryID.SAILING_BOAT_1_CARGOHOLD;
+        int secondHold = InventoryID.SAILING_BOAT_2_CARGOHOLD;
+        plugin.refreshContainerCaches(Set.of(firstHold, secondHold), Map.of(
+                firstHold, new Item[] {new Item(100, 2)},
+                secondHold, new Item[] {new Item(100, 3)}));
+
+        Widget items = mock(Widget.class);
+        Widget message = mock(Widget.class);
+        when(client.getWidget(InterfaceID.SailingBoatCargohold.ITEMS)).thenReturn(items);
+        when(items.getChild(0)).thenReturn(message);
+        when(message.getText()).thenReturn("This cargo hold has no items to show here.");
+        when(client.getVarbitValue(VarbitID.SAILING_LAST_PERSONAL_BOAT_BOARDED)).thenReturn(1);
+
+        assertTrue(plugin.refreshEmptyCargoHold());
+        assertEquals(3, count(100, "Repair kit"));
+
+        // An unknown slot or a nonempty interface must preserve existing counts.
+        when(client.getVarbitValue(VarbitID.SAILING_LAST_PERSONAL_BOAT_BOARDED)).thenReturn(0);
+        assertFalse(plugin.refreshEmptyCargoHold());
+        when(message.getText()).thenReturn("Repair kit");
+        assertFalse(plugin.refreshEmptyCargoHold());
+        assertEquals(3, count(100, "Repair kit"));
     }
 
     @Test
